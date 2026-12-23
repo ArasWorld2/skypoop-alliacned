@@ -4,7 +4,7 @@ from discord import app_commands
 from discord.ext import commands
 
 import config
-from ui import GREEN, RED, card, clip, is_staff, log, reply
+from ui import GREEN, RED, SafeModal, card, clip, is_staff, log, reply, text_field
 
 SKYTEAM = discord.Object(config.SKYTEAM_GUILD_ID)
 
@@ -24,7 +24,6 @@ async def ensure_channel(bot, guild_id: int) -> discord.TextChannel | None:
     channel = guild.get_channel(row["channel_id"] or 0)
     if channel:
         return channel
-    # Administrators bypass overwrites, so this is visible to admins and the bot only.
     overwrites = {
         guild.default_role: discord.PermissionOverwrite(view_channel=False),
         guild.me: discord.PermissionOverwrite(view_channel=True, send_messages=True,
@@ -38,6 +37,35 @@ async def ensure_channel(bot, guild_id: int) -> discord.TextChannel | None:
         return None
     bot.db.run("UPDATE airlines SET channel_id=? WHERE guild_id=?", channel.id, guild_id)
     return channel
+
+
+class RobloxSetupModal(SafeModal):
+    def __init__(self, bot, guild_id: int, airline_name: str):
+        super().__init__(title=f"Roblox setup: {airline_name[:28]}")
+        self.bot, self.guild_id, self.airline_name = bot, guild_id, airline_name
+        label_u, self.universe_id = text_field(
+            "Universe ID", required=False, limit=30,
+            hint="Leave both blank to disable Roblox bans for this airline.")
+        label_k, self.api_key = text_field(
+            "Open Cloud API Key", paragraph=True, required=False, limit=1500,
+            hint="Scope required: universe.user-restriction:write")
+        self.add_item(label_u)
+        self.add_item(label_k)
+
+    async def on_submit(self, interaction):
+        uid = self.universe_id.value.strip()
+        key = self.api_key.value.strip()
+        if not uid and not key:
+            self.bot.db.run(
+                "UPDATE airlines SET roblox_universe_id=NULL, roblox_api_key=NULL WHERE guild_id=?",
+                self.guild_id)
+            return await reply(interaction, f"Roblox auto-ban disabled for **{clip(self.airline_name)}**.", GREEN)
+        if not uid.isdigit() or not key:
+            return await reply(interaction, "Provide a numeric **Universe ID** and an **API Key** (or leave both blank to disable).", RED)
+        self.bot.db.run(
+            "UPDATE airlines SET roblox_universe_id=?, roblox_api_key=? WHERE guild_id=?",
+            uid, key, self.guild_id)
+        await reply(interaction, f"Roblox auto-ban saved for **{clip(self.airline_name)}** (Universe `{uid}`).", GREEN)
 
 
 @app_commands.guild_only()
@@ -71,6 +99,14 @@ class Airline(commands.GroupCog, group_name="airline", group_description="Manage
                                             "Channels and Manage Roles there, then run /airline sync.", RED)
         await reply(interaction, f"**{clip(name)}** added with {channel.mention}.", GREEN)
 
+    @app_commands.command(description="Configure Roblox Open Cloud ban API for an airline")
+    @app_commands.autocomplete(airline=airline_autocomplete)
+    async def roblox(self, interaction, airline: str):
+        row = self.bot.db.one("SELECT guild_id, name FROM airlines WHERE guild_id=?", airline)
+        if not row:
+            return await reply(interaction, "Pick an airline from the list.", RED)
+        await interaction.response.send_modal(RobloxSetupModal(self.bot, row["guild_id"], row["name"]))
+
     @app_commands.command(description="Remove a member airline")
     @app_commands.autocomplete(airline=airline_autocomplete)
     async def remove(self, interaction, airline: str):
@@ -82,6 +118,7 @@ class Airline(commands.GroupCog, group_name="airline", group_description="Manage
         rows = self.bot.db.all("SELECT * FROM airlines ORDER BY name")
         lines = "\n".join(
             f"• **{clip(r['name'], 60)}** — {'connected' if self.bot.get_guild(r['guild_id']) else 'bot missing'}"
+            f" • Roblox: {'enabled' if r['roblox_universe_id'] and r['roblox_api_key'] else 'off'}"
             for r in rows) or "No airlines yet."
         await interaction.response.send_message(view=card("## Member airlines", lines[:3800]), ephemeral=True)
 
