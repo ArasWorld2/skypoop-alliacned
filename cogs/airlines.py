@@ -68,6 +68,48 @@ class RobloxSetupModal(SafeModal):
         await reply(interaction, f"Roblox auto-ban saved for **{clip(self.airline_name)}** (Universe `{uid}`).", GREEN)
 
 
+class RobloxEditModal(SafeModal):
+    def __init__(self, bot, guild_id: int, airline_name: str,
+                 current_uid: str | None, current_key: str | None):
+        super().__init__(title=f"Edit Roblox: {airline_name[:28]}")
+        self.bot = bot
+        self.guild_id = guild_id
+        self.airline_name = airline_name
+        self.current_key = current_key or ""
+        label_u, self.universe_id = text_field(
+            "Universe ID", required=False, limit=30,
+            hint="Leave blank to disable Roblox bans for this airline.")
+        self.universe_id.default = current_uid or ""
+        label_k, self.api_key = text_field(
+            "New Open Cloud API Key", paragraph=True, required=False, limit=1500,
+            hint="Leave blank to keep the current API key.")
+        self.add_item(label_u)
+        self.add_item(label_k)
+
+    async def on_submit(self, interaction):
+        uid = self.universe_id.value.strip()
+        new_key = self.api_key.value.strip()
+        if not uid and not new_key:
+            self.bot.db.run(
+                "UPDATE airlines SET roblox_universe_id=NULL, roblox_api_key=NULL WHERE guild_id=?",
+                self.guild_id)
+            return await reply(interaction, f"Roblox auto-ban disabled for **{clip(self.airline_name)}**.", GREEN)
+        if not uid.isdigit():
+            return await reply(interaction, "Provide a numeric **Universe ID** (or leave blank to disable).", RED)
+        final_key = new_key or self.current_key
+        if not final_key:
+            return await reply(interaction, "No API key is saved yet. Paste an **Open Cloud API Key**.", RED)
+        self.bot.db.run(
+            "UPDATE airlines SET roblox_universe_id=?, roblox_api_key=? WHERE guild_id=?",
+            uid, final_key, self.guild_id)
+        key_note = "API key updated" if new_key else "API key kept unchanged"
+        await reply(
+            interaction,
+            f"Updated Roblox settings for **{clip(self.airline_name)}** (Universe `{uid}` • {key_note}).",
+            GREEN,
+        )
+
+
 @app_commands.guild_only()
 class Airline(commands.GroupCog, group_name="airline", group_description="Manage member airlines"):
     def __init__(self, bot):
@@ -133,6 +175,25 @@ class Airline(commands.GroupCog, group_name="airline", group_description="Manage
             timeout=300,
         )
         await interaction.response.send_message(view=guide, ephemeral=True)
+
+    @app_commands.command(name="roblox-edit", description="Edit an airline's Roblox Universe ID or Open Cloud API key")
+    @app_commands.autocomplete(airline=airline_autocomplete)
+    async def roblox_edit(self, interaction, airline: str):
+        row = self.bot.db.one(
+            "SELECT guild_id, name, roblox_universe_id, roblox_api_key FROM airlines WHERE guild_id=?",
+            airline,
+        )
+        if not row:
+            return await reply(interaction, "Pick an airline from the list.", RED)
+        await interaction.response.send_modal(
+            RobloxEditModal(
+                self.bot,
+                row["guild_id"],
+                row["name"],
+                row["roblox_universe_id"],
+                row["roblox_api_key"],
+            )
+        )
 
     @app_commands.command(description="Remove a member airline")
     @app_commands.autocomplete(airline=airline_autocomplete)
