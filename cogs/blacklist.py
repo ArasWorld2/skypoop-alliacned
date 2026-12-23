@@ -204,12 +204,12 @@ class BanButton(discord.ui.DynamicItem[discord.ui.Button],
                      "AND guild_id=? AND status='pending'", interaction.user.id, *key)
         if not cur.rowcount:
             return await reply(interaction, "This server already made its decision.", AMBER)
-        final = "pending"
+        final = "processing"
+        banned, failed = 0, []
         rbx_banned, rbx_failed, rbx_missing = 0, [], []
+        row = db.one("SELECT * FROM blacklists WHERE id=?", self.bid)
         try:
             await interaction.response.defer(ephemeral=True, thinking=True)
-            row = db.one("SELECT * FROM blacklists WHERE id=?", self.bid)
-            banned, failed = 0, []
             if self.action == "yes":
                 # 1. Discord bans
                 for uid in json.loads(row["user_ids"]):
@@ -236,7 +236,7 @@ class BanButton(discord.ui.DynamicItem[discord.ui.Button],
                         else:
                             rbx_failed.append(f"{rname} ({err[:40]})")
 
-                final = "pending" if failed else "banned"
+                final = "partly_banned" if (failed or rbx_failed) else "banned"
             else:
                 final = "declined"
         finally:
@@ -258,13 +258,12 @@ class BanButton(discord.ui.DynamicItem[discord.ui.Button],
         colour = AMBER if (failed or rbx_failed or self.action == "no") else GREEN
         await interaction.client.get_cog("Blacklist").log_decision(summary, colour)
 
-        if final != "pending":
-            await interaction.message.edit(view=card(
-                f"## SkyTeam blacklist #{self.bid}\n{summary}", *details(row), colour=colour),
-                allowed_mentions=NO_PINGS)
+        await interaction.message.edit(view=card(
+            f"## SkyTeam blacklist #{self.bid}\n{summary}", *details(row), colour=colour),
+            allowed_mentions=NO_PINGS)
         note = summary
         if failed:
-            note += "\nMove my role above those Discord users and check Ban Members, then press Ban users again."
+            note += "\nSome Discord bans failed — check my role position and Ban Members permission."
         await reply(interaction, note, colour)
 
 
