@@ -1,0 +1,107 @@
+"""Member airline registry and the admin-only #skyteam-bot channel."""
+import discord
+from discord import app_commands
+from discord.ext import commands
+
+import config
+from ui import GREEN, RED, card, clip, is_staff, log, reply
+
+SKYTEAM = discord.Object(config.SKYTEAM_GUILD_ID)
+
+
+async def airline_autocomplete(interaction: discord.Interaction, current: str):
+    rows = interaction.client.db.all("SELECT guild_id, name FROM airlines ORDER BY name")
+    return [app_commands.Choice(name=r["name"], value=str(r["guild_id"]))
+            for r in rows if current.lower() in r["name"].lower()][:25]
+
+
+async def ensure_channel(bot, guild_id: int) -> discord.TextChannel | None:
+    """Return the airline's #skyteam-bot channel, creating it if it is missing."""
+    guild = bot.get_guild(guild_id)
+    row = bot.db.one("SELECT * FROM airlines WHERE guild_id=?", guild_id)
+    if not guild or not row:
+        return None
+    channel = guild.get_channel(row["channel_id"] or 0)
+    if channel:
+        return channel
+    # Administrators bypass overwrites, so this is visible to admins and the bot only.
+    overwrites = {
+        guild.default_role: discord.PermissionOverwrite(view_channel=False),
+        guild.me: discord.PermissionOverwrite(view_channel=True, send_messages=True,
+                                              attach_files=True, mention_everyone=True),
+    }
+    try:
+        channel = await guild.create_text_channel(
+            config.AIRLINE_CHANNEL_NAME, overwrites=overwrites, reason="SkyTeam member airline")
+    except discord.HTTPException as e:
+        log.warning("Could not create channel in %s: %s", guild_id, e)
+        return None
+    bot.db.run("UPDATE airlines SET channel_id=? WHERE guild_id=?", channel.id, guild_id)
+    return channel
+
+
+@app_commands.guild_only()
+class Airline(commands.GroupCog, group_name="airline", group_description="Manage member airlines"):
+    def __init__(self, bot):
+        self.bot = bot
+
+    async def interaction_check(self, interaction):
+        if is_staff(interaction):
+            return True
+        await reply(interaction, "Only SkyTeam staff can use this.", RED)
+        return False
+
+    @app_commands.command(description="Add a member airline and create its #skyteam-bot channel")
+    async def add(self, interaction, server_id: str, name: app_commands.Range[str, 1, 60]):
+        guild = self.bot.get_guild(int(server_id)) if server_id.isdigit() else None
+        if not guild or guild.id == config.SKYTEAM_GUILD_ID:
+            url = discord.utils.oauth_url(self.bot.user.id, permissions=discord.Permissions(
+                view_channel=True, send_messages=True, attach_files=True, manage_channels=True,
+                manage_roles=True, ban_members=True, mention_everyone=True))
+            return await reply(interaction, f"Invite me to that airline's server first:\n{url}", RED)
+        await interaction.response.defer(ephemeral=True)
+        clash = self.bot.db.one("SELECT 1 FROM airlines WHERE name=? AND guild_id!=?", name, guild.id)
+        if clash:
+            return await reply(interaction, "Another airline already uses that name.", RED)
+        self.bot.db.run("INSERT INTO airlines(guild_id,name) VALUES(?,?) "
+                        "ON CONFLICT(guild_id) DO UPDATE SET name=excluded.name", guild.id, name)
+        channel = await ensure_channel(self.bot, guild.id)
+        if not channel:
+            return await reply(interaction, "Added, but I couldn't create the channel. Give me Manage "
+                                            "Channels and Manage Roles there, then run /airline sync.", RED)
+        await reply(interaction, f"**{clip(name)}** added with {channel.mention}.", GREEN)
+
+    @app_commands.command(description="Remove a member airline")
+    @app_commands.autocomplete(airline=airline_autocomplete)
+    async def remove(self, interaction, airline: str):
+        cur = self.bot.db.run("DELETE FROM airlines WHERE guild_id=?", airline)
+        await reply(interaction, "Airline removed." if cur.rowcount else "Airline not found.")
+
+    @app_commands.command(name="list", description="List member airlines")
+    async def list_(self, interaction):
+        rows = self.bot.db.all("SELECT * FROM airlines ORDER BY name")
+        lines = "\n".join(
+            f"• **{clip(r['name'], 60)}** — {'connected' if self.bot.get_guild(r['guild_id']) else 'bot missing'}"
+            for r in rows) or "No airlines yet."
+        await interaction.response.send_message(view=card("## Member airlines", lines[:3800]), ephemeral=True)
+
+    @app_commands.command(description="Repair channels and resend any undelivered blacklists")
+    async def sync(self, interaction):
+        await interaction.response.defer(ephemeral=True)
+        blacklist = self.bot.get_cog("Blacklist")
+        sent, failed = 0, set()
+        for row in self.bot.db.all("SELECT id FROM blacklists WHERE status='approved'"):
+            ok, bad = await blacklist.deliver(row["id"])
+            sent += ok
+            failed.update(bad)
+        for row in self.bot.db.all("SELECT guild_id, name FROM airlines"):
+            if not await ensure_channel(self.bot, row["guild_id"]):
+                failed.add(row["name"])
+        text = f"Sync done. Notices sent: {sent}."
+        if failed:
+            text += f"\nCheck my permissions in: {clip(', '.join(sorted(failed)))}"
+        await reply(interaction, text, RED if failed else GREEN)
+
+
+async def setup(bot):
+    await bot.add_cog(Airline(bot), guild=SKYTEAM)
