@@ -105,7 +105,34 @@ class Airline(commands.GroupCog, group_name="airline", group_description="Manage
         row = self.bot.db.one("SELECT guild_id, name FROM airlines WHERE guild_id=?", airline)
         if not row:
             return await reply(interaction, "Pick an airline from the list.", RED)
-        await interaction.response.send_modal(RobloxSetupModal(self.bot, row["guild_id"], row["name"]))
+
+        setup_btn = discord.ui.Button(label="Continue to setup", style=discord.ButtonStyle.success)
+        cancel_btn = discord.ui.Button(label="Cancel", style=discord.ButtonStyle.secondary)
+
+        async def open_modal(i: discord.Interaction):
+            if not is_staff(i):
+                return await reply(i, "Only SkyTeam staff can use this.", RED)
+            await i.response.send_modal(RobloxSetupModal(self.bot, row["guild_id"], row["name"]))
+
+        async def cancel(i: discord.Interaction):
+            await i.response.edit_message(view=card("Roblox setup cancelled."))
+
+        setup_btn.callback = open_modal
+        cancel_btn.callback = cancel
+
+        guide = card(
+            f"## Roblox auto-ban setup: {clip(row['name'])}",
+            "**How to get the required info:**\n"
+            "1. Go to **Roblox Creator Hub → Open Cloud → API Keys** and create a key.\n"
+            "2. Under **Access Permissions**, add **User Restrictions** (`universe.user-restriction:write`) "
+            "and select **only** that airline's experience.\n"
+            "3. Copy the **Universe ID** (from the experience's Creator Hub page — **not** the Place ID) "
+            "and the **API Key**.\n\n"
+            "-# Leave both fields blank in the next step to disable Roblox auto-bans for this airline.",
+            buttons=(setup_btn, cancel_btn),
+            timeout=300,
+        )
+        await interaction.response.send_message(view=guide, ephemeral=True)
 
     @app_commands.command(description="Remove a member airline")
     @app_commands.autocomplete(airline=airline_autocomplete)
