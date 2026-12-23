@@ -113,4 +113,4 @@ class Draft(discord.ui.LayoutView):
 
     def render(self, warning: str = ""):
         self.clear_items()
-        add = discord.ui.Button(label="Add images", disabled=len(self.files
+        add = discord.ui.Button(label="Add images", disabled=len(self.files) >= MAX_FILES)
