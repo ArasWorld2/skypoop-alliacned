@@ -14,7 +14,7 @@ class SkyTeamBot(commands.Bot):
         # No privileged intents are needed.
         super().__init__(command_prefix=commands.when_mentioned, intents=discord.Intents.default(),
                          help_command=None)
-        self.db = Database(config.DATA_DIR / "skyteam.db")
+        self.db = Database(config.MONGO_URI)
 
     async def setup_hook(self):
         for ext in ("cogs.airlines", "cogs.express", "cogs.blacklist"):
