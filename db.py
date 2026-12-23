@@ -4,7 +4,8 @@ from pathlib import Path
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS airlines(
-  guild_id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, channel_id INTEGER);
+  guild_id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, channel_id INTEGER,
+  roblox_universe_id TEXT, roblox_api_key TEXT);
 CREATE TABLE IF NOT EXISTS entries(
   user_id INTEGER PRIMARY KEY, roblox TEXT, employed TEXT, experience TEXT, strengths TEXT,
   notes TEXT, updated_by INTEGER, updated_at INTEGER);
@@ -28,6 +29,12 @@ class Database:
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.executescript(SCHEMA)
+        # Safe migration for existing databases.
+        cols = {r["name"] for r in self.all("PRAGMA table_info(airlines)")}
+        if "roblox_universe_id" not in cols:
+            self.run("ALTER TABLE airlines ADD COLUMN roblox_universe_id TEXT")
+        if "roblox_api_key" not in cols:
+            self.run("ALTER TABLE airlines ADD COLUMN roblox_api_key TEXT")
         # Release ban decisions interrupted by a restart.
         self.run("UPDATE deliveries SET status='pending' WHERE status='processing'")
 
